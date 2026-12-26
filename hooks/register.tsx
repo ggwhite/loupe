@@ -4,7 +4,7 @@ import type { EngineInterface, Register, RenderElement, RenderInput } from 'clau
 import type { Viewer } from '../types'
 import { clamp, cropAt, fitCells, maxZoom, nextView, parseImageRefs, pngSize } from './layout'
 import type { Crop, Size, ViewKey } from './layout'
-import { addItem, dropNewest, items, resetRegistry, settle } from './registry'
+import { addItem, drop, items, resetRegistry, settle } from './registry'
 import type { Item } from './registry'
 import { canonicalPath, clearSourceCache, clearedIds, hash, memo, once, referenced, toolImages, usedIds, written } from './source'
 import type { Picture, Resolved, ToolImage } from './source'
@@ -342,13 +342,15 @@ async function drawCalls($: EngineInterface, e: Site, calls: Call[], row: () => 
       room -= known?.length ?? images.length
       if (known) return known
       const made = images.length === 0 ? [] : await resolveToolImages($, id, images, label)
-      if (clearedIds.get(id)) return []
       const isWhole = images.length === all.length && made.every(f => !('error' in f.picture))
       if (!isRunning && output != null && isWhole) memo.set(id, made)
       return made
     }),
   )
-  return found.some(f => f.length > 0) ? drawRow($, e, found.flat(), await row()) : undefined
+  if (!found.some(f => f.length > 0)) return undefined
+  const drawn = await row()
+  // A /loupe clear while this waited: the images it dropped are not numbered again.
+  return drawRow($, e, found.filter((_, i) => !clearedIds.get(calls[i]?.id ?? '')).flat(), drawn)
 }
 
 const inputPath = (input: unknown): string | undefined => {
@@ -399,7 +401,7 @@ export const register: Register = on => {
     if (clearedIds.get(id)) return r
     for (const item of collect(found).added) {
       // Claude doesn't wait for the conversion. A subagent's image is only converted once the viewer shows it.
-      if (item.pending && e.agentId === undefined) void convertPending($, item).then(png => 'error' in png && dropNewest(item))
+      if (item.pending && e.agentId === undefined) void convertPending($, item).then(png => 'error' in png && drop(item))
     }
     return r
   })

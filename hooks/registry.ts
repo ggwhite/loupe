@@ -25,9 +25,10 @@ export function settle(id: string, { path, size, generation }: Picture): void {
   delete item.pending
 }
 
-/** Takes back an image that turned out not to convert, while no other has a number after it. */
-export function dropNewest({ id }: Item): void {
-  if (items().at(-1)?.id === id) byId.delete(id)
+/** Takes back an image that turned out not to convert; those after it move up a number. */
+export function drop({ id }: Item): void {
+  byId.delete(id)
+  items().forEach((item, i) => (item.n = i + 1))
 }
 
 export function items(): readonly Item[] {

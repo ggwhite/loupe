@@ -3,7 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import { describe, expect, test } from 'claude-code/testing'
 
 import { pruneArgv, register, resolveToolImage } from '../hooks/register'
-import { items, resetRegistry } from '../hooks/registry'
+import { resetRegistry } from '../hooks/registry'
 import { Lru, MEMO_MAX, canonicalPath, SOURCE_CACHE_MAX, resetSourceCache } from '../hooks/source'
 import { intercept, io, pngB64 } from './fixtures'
 
@@ -278,17 +278,54 @@ describe('lazy conversion for subagent images', () => {
   })
 })
 
-describe('a main-loop image that does not convert', () => {
-  test('is not listed in the viewer, and its row says so', async ($, on) => {
-    const JPEG = { type: 'image', file: { base64: 'AAAA', type: 'image/jpeg' } }
+describe('what the viewer lists', () => {
+  const JPEG = { type: 'image', file: { base64: 'AAAA', type: 'image/jpeg' } }
+  const PNG = { type: 'image', file: { base64: pngB64(8, 8), type: 'image/png' } }
+  const loupe = async ($: Engine, args = '') =>
+    (await $.command.run({ command: 'loupe', args, origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 100 } })).text
+  const read = async ($: Engine, on: Parameters<typeof intercept>[0], output: unknown, isBad: (command: string) => boolean) => {
     const io = intercept(on, {})
-    io.failWhen(argv => argv.join(' ').includes('sips'))
-    on('tool.call', async () => ({ result: JPEG as never }))
+    io.failWhen(argv => argv.join(' ').includes('sips') && isBad(argv.join(' ')))
+    on('ui.open', async () => ({ value: { isPlaced: true as const } }))
+    on('tool.call', async () => ({ result: output as never }))
     await start($)
     await $.tool.call({ tool: 'Read', file_path: '/x.jpg', tool_use_id: 'toolu_bad' } as never)
     await io.clock.settle()
+  }
+
+  test('not a main-loop image that does not convert, and its row says so', async ($, on) => {
+    await read($, on, JPEG, () => true)
+    expect(await loupe($)).toBe('no images yet')
     expect(JSON.stringify(await result($, 'toolu_bad', JPEG))).toContain('conversion failed')
-    expect(items()).toHaveLength(0)
+  })
+
+  test('none of two that do not convert', async ($, on) => {
+    await read($, on, [JPEG, JPEG], () => true)
+    expect(await loupe($)).toBe('no images yet')
+  })
+
+  test('a png after one that does not convert, as number 1', async ($, on) => {
+    await read($, on, [JPEG, PNG], command => command.includes('toolu_bad-0'))
+    expect(await loupe($)).toBe('Loupe: 1 image')
+    expect(JSON.stringify(await result($, 'toolu_bad', [JPEG, PNG]))).toContain('[#1 x.jpg]')
+  })
+
+  test('nothing from a group that was still being drawn when /loupe clear ran', async ($, on) => {
+    const io = intercept(on, {})
+    on('ui.open', async () => ({ value: { isPlaced: true as const } }))
+    await start($)
+    const call = (id: string) => ({ tool_use_id: id, tool: 'Read', input: {}, isRunning: false, isErrored: false, isInterrupted: false, output: PNG })
+    const group = (ids: string[]) =>
+      $.ui.render({ surface: 'terminal', component: 'ToolGroup', requestId: ids.join(), viewport: { columns: 100, rows: 40 }, props: { calls: ids.map(call), isActive: false, isExpanded: false } } as never)
+    await group(['known'])
+    expect(await loupe($)).toBe('Loupe: 1 image')
+    const release = io.hold()
+    const drawing = group(['known', 'slow'])
+    await io.clock.settle()
+    await loupe($, 'clear')
+    release()
+    await drawing
+    expect(await loupe($)).toBe('no images yet')
   })
 })
 

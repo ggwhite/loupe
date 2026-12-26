@@ -97,11 +97,19 @@ sub next_view {
 	}
 }
 
-# How far along n cells centred in a box of them a pointer's cell is, from 0 to 1.
-sub share {
+# How far along n cells centred in a box of them the middle of a pointer's cell is, in half cells.
+sub half_cells {
 	my ($at, $n, $box) = @_;
 	my $first = int(($box - $n) / 2) + 1;
-	return (clamp($at, $first, $first + $n - 1) - $first + 0.5) / $n;
+	return 2 * (clamp($at, $first, $first + $n - 1) - $first) + 1;
+}
+
+# The new start of a view, n pixels in as many cells, that keeps the point under a pointer's cell:
+# the start, pixels and cells before, then after. One division, so that a half stays exact.
+sub start_at {
+	my ($at, $box, $start, $n, $cells, $new_n, $new_cells) = @_;
+	my $under = half_cells($at, $cells, $box) * $n * $new_cells - half_cells($at, $new_cells, $box) * $new_n * $cells;
+	return $start + round($under / (2 * $cells * $new_cells));
 }
 
 # Zooms like the keys i, o and z, but keeps the image point under a cell on that cell.
@@ -111,12 +119,12 @@ sub zoom_at {
 	my ($x, $y, $w, $h) = crop_at($level, $CX, $CY);
 	my ($cols, $rows) = fit_cells($w, $h);
 	next_view($key);
-	return $LEVEL = $was if $LEVEL == $level;
+	return $LEVEL = $was if $LEVEL == $level || $LEVEL > max_zoom();
 	return next_view('0') if $LEVEL == 1;
 	my (undef, undef, $nw, $nh) = crop_at($LEVEL, $W / 2, $H / 2);
 	my ($ncols, $nrows) = fit_cells($nw, $nh);
-	my $left = round($x + share($col, $cols, $COLS) * $w - share($col, $ncols, $COLS) * $nw);
-	my $top = round($y + share($row, $rows, $ROWS) * $h - share($row, $nrows, $ROWS) * $nh);
+	my $left = start_at($col, $COLS, $x, $w, $cols, $nw, $ncols);
+	my $top = start_at($row, $ROWS, $y, $h, $rows, $nh, $nrows);
 	look_at($LEVEL, $left + $nw / 2, $top + $nh / 2);
 }
 
@@ -196,6 +204,7 @@ if (@ARGV < 2 || $ARGV[0] !~ /^\d+$/) {
 	print STDERR "usage: loupe-view <n> <file> [file ...]   (n counts from 1)\n       loupe-view --self-test\n";
 	exit 2;
 }
+utf8::encode($_) for grep { utf8::is_utf8($_) } @ARGV;    # with PERL_UNICODE set they come decoded
 my $index = shift(@ARGV) - 1;
 my @files = map { m{^/} ? $_ : "$ENV{PWD}/$_" } @ARGV;
 $index = clamp($index, 0, $#files);
@@ -209,11 +218,22 @@ sub output {
 	return <$pipe> // '';
 }
 
-# Width and height from a png's header; nothing when the file isn't a png.
+# Width and height from a png's header; nothing when the file isn't a png, or its end is missing.
 sub png_size {
 	open my $file, '<:raw', $_[0] or return;
 	read $file, my $head, 24;
-	return $head =~ /^\x89PNG\r\n\x1a\n/ && length $head == 24 ? unpack 'x16 NN', $head : ();
+	seek $file, -12, 2;
+	read $file, my $tail, 12;
+	return $head =~ /^\x89PNG\r\n\x1a\n/ && $tail =~ /IEND/ ? unpack 'x16 NN', $head : ();
+}
+
+# The png in the cache that sips makes from a file with those arguments, made once per state of the file.
+sub made {
+	my ($what, $file, @args) = @_;
+	my $png = "$cache/view/$what-" . md5_hex("@args|$file|" . (stat $file)[9]) . '.png';
+	mkdir $_ for $cache, "$cache/view";
+	output('sips', @args, $file, '--out', $png) if !-s $png;
+	return $png;
 }
 
 # An image as [png, width, height], converted first when it is not a png, or [why it can't be shown].
@@ -222,9 +242,7 @@ sub load {
 	return ['file not found'] if !-f $file;
 	my ($png, @size) = ($file, png_size($file));
 	if (!@size) {
-		$png = "$cache/view/conv-" . md5_hex($file, '|', (stat _)[9]) . '.png';
-		mkdir $_ for $cache, "$cache/view";
-		output('sips', '-s', 'format', 'png', $file, '--out', $png) if !-s $png;
+		$png = made('conv', $file, '-s', 'format', 'png');
 		@size = png_size($png);
 	}
 	return [$png, @size] if @size && $size[0] && $size[1];
@@ -248,31 +266,63 @@ ioctl $tty, 0x40487413, $saved or die "loupe-view: no terminal: $!\n";
 my @modes = unpack 'Q4 a*', $saved;
 $modes[3] &= ~0x108;
 
+my $is_on = 0;
+
 sub restore {
+	return if !$is_on;
+	$is_on = 0;
 	syswrite $tty, "\e[?1006l\e[?1002l\e[?1000l\e_Ga=d,d=A,q=2\e\\\e[0m\e[?25h\e[?1049l";
 	ioctl $tty, 0x80487414, $saved;
 }
-$SIG{$_} = sub { restore(); exit 130 } for qw(INT TERM HUP);
+END { restore() }
+$SIG{$_} = sub { exit 130 } for qw(INT TERM HUP);
 $SIG{WINCH} = sub { };    # only to cut short the wait for input
 
 my ($term_rows, $term_cols);
 my @loaded;    # by index: what load gave
+my @held;      # what the terminal holds of the image: x, y, width, height, and its scale
+# herdr drops an image of more than about 22 MB (4 bytes a pixel) without a word.
+my $MAX_PIXELS = ($ENV{HERDR_ENV} // '') eq '1' ? 5 * 2**20 : 'inf';
 
-# Clears the screen and hands the terminal the image at the index, whole, as image 1.
-sub send_image {
-	my $out = "\e_Ga=d,d=A,q=2\e\\\e[2J";
-	$out .= "\e_Ga=t,i=1,f=100,t=f,q=2;" . encode_base64($loaded[$index][0], '') . "\e\\" if $W;
-	syswrite $tty, $out;
+# Clears the screen, and with it what the terminal holds.
+sub clear_screen {
+	@held = ();
+	syswrite $tty, "\e_Ga=d,d=A,q=2\e\\\e[2J";
+}
+
+# Sees that the terminal holds the pixels to show, as image 1: the whole image, or when that is
+# too large a part of it with room to pan, or all of it scaled down.
+sub hold {
+	my ($x, $y, $w, $h) = @_;
+	my ($left, $top, $width, $height, $scale) = @held;
+	my $is_part = $w * $h <= $MAX_PIXELS;
+	return if @held && ($scale == 1 || !$is_part)
+		&& $x >= $left && $y >= $top && $x + $w <= $left + $width && $y + $h <= $top + $height;
+	my $png = $loaded[$index][0];
+	@held = (0, 0, $W, $H, 1);
+	if ($W * $H > $MAX_PIXELS && $is_part) {
+		my $grow = sqrt($MAX_PIXELS / ($w * $h));
+		($width, $height) = (min($W, int($w * $grow)), min($H, int($h * $grow)));
+		$left = clamp(int($x + ($w - $width) / 2), 0, $W - $width);
+		$top = clamp(int($y + ($h - $height) / 2), 0, $H - $height);
+		@held = ($left, $top, $width, $height, 1);
+		# sips takes an offset of 0 0 for none, and cuts from the middle.
+		$png = made('part', $png, '-c', $height, $width, '--cropOffset', $top, $left || 0.4);
+	} elsif ($W * $H > $MAX_PIXELS) {
+		$held[4] = sqrt($MAX_PIXELS / ($W * $H));
+		$png = made('small', $png, '-z', map { max(1, int($_ * $held[4])) } $H, $W);
+	}
+	syswrite $tty, "\e_Ga=t,i=1,f=100,t=f,q=2;" . encode_base64($png, '') . "\e\\";
 }
 
 # Takes up the image at the index, fitted.
 sub show_image {
 	(undef, $W, $H) = @{ $loaded[$index] //= load($files[$index]) };
 	($LEVEL, $CX, $CY) = (1, $W / 2, $H / 2) if $W;
-	send_image();
+	clear_screen();
 }
 
-# Shows the view of the image the terminal holds, and the status bar.
+# Shows the view of the image, and the status bar.
 sub draw {
 	($term_rows, $term_cols) = term_size();
 	($COLS, $ROWS) = ($term_cols, max(1, $term_rows - 1));
@@ -281,6 +331,9 @@ sub draw {
 		$level = level_shown();
 		my ($x, $y, $w, $h) = crop_at($level, $CX, $CY);
 		my ($cols, $rows) = fit_cells($w, $h);
+		hold($x, $y, $w, $h);
+		my ($left, $top, undef, undef, $scale) = @held;
+		($x, $y, $w, $h) = map { int($_ * $scale) } $x - $left, $y - $top, $w, $h;
 		$out = sprintf "\e[%d;%dH\e_Ga=p,i=1,p=1,x=%d,y=%d,w=%d,h=%d,c=%d,r=%d,C=1,q=2\e\\",
 			int(($ROWS - $rows) / 2) + 1, int(($COLS - $cols) / 2) + 1, $x, $y, $w, $h, $cols, $rows;
 	} else {
@@ -329,9 +382,11 @@ sub on_mouse {
 	} elsif ($button & 32 || $is_up) {
 		# A move with the button down, or its end. The middle and right buttons are left alone.
 		return if !$is_drag || $button & 3;
-		if ($col != $from_col || $row != $from_row) {
-			$is_dragged = 1;
-			drag_view($col - $from_col, $row - $from_row) if $W;
+		my ($dcols, $drows) = ($col - $from_col, $row - $from_row);
+		$is_dragged = 1 if $dcols || $drows;
+		# Each step rounds to a whole pixel, so the view follows every 2 cells and at the end.
+		if (abs $dcols > 1 || abs $drows > 1 || $is_up) {
+			drag_view($dcols, $drows) if $W && ($dcols || $drows);
 			($from_col, $from_row) = ($col, $row);
 		}
 		return if !$is_up;
@@ -374,6 +429,7 @@ sub take_cell_size {
 }
 
 # SGR mouse reports: presses, releases, motion while a button is down, and the wheel.
+$is_on = 1;
 ioctl $tty, 0x80487414, pack 'Q4 a*', @modes;
 syswrite $tty, "\e[?1049h\e[?25l\e[?1000h\e[?1002h\e[?1006h\e[16t";
 show_image();
@@ -386,12 +442,12 @@ while (!$is_quit) {
 	$is_changed = 1 if take_cell_size();
 	if ("@{[term_size()]}" ne "$term_rows $term_cols") {
 		$is_changed = 1;
-		send_image();
+		clear_screen();
 	}
 	while ($input ne '' && !$is_quit) {
 		if ($input =~ s/^\e\[<(\d+);(\d+);(\d+)([Mm])//) {
 			on_mouse($1, $2, $3, $4 eq 'm');
-		} elsif ($input =~ /^\e(\[([<6][\d;]{0,20})?)?$/ && wait_input(0.05)) {
+		} elsif ($input =~ /^\e(\[([<6][\d;]{0,20})?)?$/ && wait_input($input eq "\e" ? 0.05 : 1)) {
 			next;
 		} elsif ($input eq "\e") {
 			$is_quit = 1;
