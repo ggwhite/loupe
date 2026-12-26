@@ -686,6 +686,13 @@ describe('viewer pane', () => {
       expect(shown(tree)?.source.file).toBe('/b.png')
     })
 
+    test('the top left corner is cut one pixel in, as sips cuts from the middle at 0 0', async ($, on) => {
+      const io = await at2($, on)
+      for (const key of ['z', 'a', 'w', 'a', 'w']) await hotkey($, key)
+      await pane($)
+      expect(crops(io.runs).at(-1)?.slice(-4, -2)).toEqual(['0', '1'])
+    })
+
     test('+ and − step through the levels', async ($, on) => {
       await at2($, on)
       await button($, '+')

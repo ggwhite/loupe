@@ -106,7 +106,11 @@ function cropTo($: EngineInterface, item: Item, { x, y, width, height }: Crop): 
   const key = `crop|${item.id}|${item.generation}|${x},${y},${width},${height}`
   return once(key, async () => {
     const out = `${await cacheDir($)}/crop-${hash(key)}.png`
-    const args = [height, width, y, x, item.path, out].map(String)
+    // sips takes an offset of 0 0 for none and cuts from the middle, so the corner is cut one pixel in, where there is room.
+    const isCorner = x === 0 && y === 0
+    const isFullWidth = width === item.size?.width
+    const [top, left] = isCorner ? (isFullWidth ? [1, 0] : [0, 1]) : [y, x]
+    const args = [height, width, top, left, item.path, out].map(String)
     const isMade = await make($, out, '/usr/bin/sips -c "$2" "$3" --cropOffset "$4" "$5" "$6" --out "$7" >/dev/null', args)
     return isMade ? { path: out, size: { width, height }, generation: item.generation } : { error: `crop failed: ${basename(item.label)}` }
   })
