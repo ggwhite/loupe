@@ -22,7 +22,7 @@ const PNG_HEADER_BYTES = 24
 const LATEST = -1
 
 // Limits of the thumbnails, in cells: one picture alone in a message, each of several, and in a tool's row.
-const SINGLE = { columns: 80, rows: 20 }
+const SINGLE = { columns: 80, rows: 20, minColumns: 6 }
 const THUMB = { columns: 40, rows: 8, minColumns: 6 }
 const ROW_THUMB = { columns: 8, rows: 2, minColumns: 2 }
 const ROW_THUMBS = 3
@@ -239,49 +239,50 @@ function collect(found: Found[]): { added: Item[]; errors: string[] } {
   return { added, errors }
 }
 
-/** The parts both kinds of thumbnails are drawn with. */
-function parts($: EngineInterface, e: Site) {
-  const { Button, Image, Text } = $.ui.resolve(e)
-  return {
-    picture: (item: Item, size: Size | null, max: { columns: number; rows: number }, minColumns: number) => (
-      <Image
-        key={`img-${item.n}`}
-        source={{ file: item.path, format: 'png', generation: item.generation }}
-        {...fitCells(size, max.columns, max.rows, minColumns)}
-        alt={`[#${item.n} ${basename(item.label)}]`}
-      />
-    ),
-    open: (item: Item, label: string) => (
-      <Button key={`open-${item.n}`} plain dimColor onPress={() => void openViewer($, item.n - 1, e.viewport)}>
-        {label}
-      </Button>
-    ),
-    lines: (errors: string[]) => errors.map((error, i) => <Text key={`error-${i}`} dimColor>{`[${error}]`}</Text>),
-  }
+type Limit = { columns: number; rows: number; minColumns?: number }
+
+/** An Image of that png, as large as the limit allows, for an item of the list. */
+const imageProps = (item: Item, { path, size, generation }: Picture, { columns, rows, minColumns }: Limit) => ({
+  source: { file: path, format: 'png' as const, generation },
+  ...fitCells(size, columns, rows, minColumns),
+  alt: `[#${item.n} ${basename(item.label)}]`,
+})
+
+function drawOpenButton($: EngineInterface, e: Site, item: Item, label: string) {
+  const { Button } = $.ui.resolve(e)
+  return (
+    <Button key={`open-${item.n}`} plain dimColor onPress={() => void openViewer($, item.n - 1, e.viewport)}>
+      {label}
+    </Button>
+  )
+}
+
+function drawErrors($: EngineInterface, e: Site, errors: string[]) {
+  const { Text } = $.ui.resolve(e)
+  return errors.map((error, i) => <Text key={`error-${i}`} dimColor>{`[${error}]`}</Text>)
 }
 
 /** A tool's row with a strip of small thumbnails below. */
 function drawRow($: EngineInterface, e: Site, found: Found[], row: RenderElement) {
-  const { Box, Text } = $.ui.resolve(e)
-  const { picture, open, lines } = parts($, e)
+  const { Box, Image, Text } = $.ui.resolve(e)
   const { added, errors } = collect(found)
   return (
     <Box flexDirection="column">
       {row}
       {added[0] && (
         <Box flexDirection="row" paddingLeft={ROW_INDENT} columnGap={1}>
-          {added.slice(0, ROW_THUMBS).map(item => picture(item, item.size, ROW_THUMB, ROW_THUMB.minColumns))}
+          {added.slice(0, ROW_THUMBS).map(item => <Image key={`img-${item.n}`} {...imageProps(item, item, ROW_THUMB)} />)}
           <Box flexDirection="column" height={ROW_THUMB.rows} justifyContent="flex-end">
             <Box flexDirection="row" columnGap={1}>
               {added.length > ROW_THUMBS && <Text dimColor>{`+${added.length - ROW_THUMBS}`}</Text>}
-              {open(added[0], '⤢ ')}
+              {drawOpenButton($, e, added[0], '⤢ ')}
             </Box>
           </Box>
         </Box>
       )}
       {errors.length > 0 && (
         <Box flexDirection="column" paddingLeft={ROW_INDENT}>
-          {lines(errors)}
+          {drawErrors($, e, errors)}
         </Box>
       )}
     </Box>
@@ -290,16 +291,15 @@ function drawRow($: EngineInterface, e: Site, found: Found[], row: RenderElement
 
 /** A message with its images below: one alone large, several as thumbnails wrapped into rows. */
 function drawThumbs($: EngineInterface, e: Site, found: Found[], message: RenderElement) {
-  const { Box } = $.ui.resolve(e)
-  const { picture, open, lines } = parts($, e)
+  const { Box, Image } = $.ui.resolve(e)
   const { added, errors } = collect(found)
   const room = Math.max(THUMB.minColumns, (e.viewport?.columns ?? 80) - INDENT * 2)
-  const limit = found.length === 1 ? SINGLE : THUMB
-  const max = { columns: Math.min(limit.columns, room), rows: limit.rows }
+  const max = found.length === 1 ? SINGLE : THUMB
+  const limit = { ...max, columns: Math.min(max.columns, room) }
   const rows: Item[][] = []
   let width = Infinity
   for (const item of added) {
-    const { columns } = fitCells(item.size, max.columns, max.rows, THUMB.minColumns)
+    const { columns } = fitCells(item.size, limit.columns, limit.rows, limit.minColumns)
     width += GAP + columns
     if (width > room) {
       rows.push([])
@@ -315,13 +315,13 @@ function drawThumbs($: EngineInterface, e: Site, found: Found[], message: Render
           <Box key={`row-${i}`} flexDirection="row" columnGap={GAP}>
             {row.map(item => (
               <Box key={`tile-${item.n}`} flexDirection="column" alignItems={found.length === 1 ? 'flex-start' : 'center'}>
-                {picture(item, item.size, max, THUMB.minColumns)}
-                {open(item, `⤢ view #${item.n}`)}
+                <Image key={`img-${item.n}`} {...imageProps(item, item, limit)} />
+                {drawOpenButton($, e, item, `⤢ view #${item.n}`)}
               </Box>
             ))}
           </Box>
         ))}
-        {lines(errors)}
+        {drawErrors($, e, errors)}
       </Box>
     </Box>
   )
@@ -451,12 +451,7 @@ export const register: Register = on => {
         {'error' in shown ? (
           <Text dimColor>{`[${shown.error}]`}</Text>
         ) : (
-          <Image
-            key={`view-${shown.path}`}
-            source={{ file: shown.path, format: 'png', generation: shown.generation }}
-            {...fitCells(shown.size, box.columns, box.rows)}
-            alt={`[#${item.n} ${basename(item.label)}]`}
-          />
+          <Image key={`view-${shown.path}`} {...imageProps(item, shown, box)} />
         )}
         <Box flexDirection="column" alignItems="center">
           <Box flexDirection="row" columnGap={2}>
