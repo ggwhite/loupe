@@ -1,40 +1,39 @@
-import type { Size } from './layout'
+import type { Picture } from './source'
 
-export type Item = { id: string; n: number; path: string; size: Size | null; generation: number; label: string; pending?: true }
+/** An image of the session: its number and what it was called when it came. */
+export type Item = Picture & { id: string; n: number; label: string }
 
-const list: Item[] = []
 const byId = new Map<string, Item>()
 
-type Source = { path: string; size: Size | null; generation: number; pending?: true; ref?: string }
-
-export function addItem(r: Source, label: string): Item {
-  const id = r.ref ?? `${r.path}|${r.generation}`
+export function addItem(picture: Picture, label: string): Item {
+  const id = picture.ref ?? `${picture.path}|${picture.generation}`
   const hit = byId.get(id)
   if (hit) {
-    if (hit.pending && !r.pending) settle(id, r)
+    if (!picture.pending) settle(id, picture)
     return hit
   }
-  const item: Item = { id, n: list.length + 1, path: r.path, size: r.size, generation: r.generation, label, ...(r.pending ? { pending: true as const } : {}) }
-  list.push(item)
+  const item = { ...picture, id, n: byId.size + 1, label }
   byId.set(id, item)
   return item
 }
 
 /** Once the raw file is converted to png, points the same number at the png. */
-export function settle(id: string, r: { path: string; size: Size | null; generation: number }): void {
+export function settle(id: string, { path, size, generation }: Picture): void {
   const item = byId.get(id)
   if (!item?.pending) return
-  item.path = r.path
-  item.size = r.size
-  item.generation = r.generation
+  Object.assign(item, { path, size, generation })
   delete item.pending
 }
 
+/** Takes back an image that turned out not to convert, while no other has a number after it. */
+export function dropNewest({ id }: Item): void {
+  if (items().at(-1)?.id === id) byId.delete(id)
+}
+
 export function items(): readonly Item[] {
-  return list
+  return [...byId.values()]
 }
 
 export function resetRegistry(): void {
-  list.length = 0
   byId.clear()
 }

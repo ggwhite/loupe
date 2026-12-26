@@ -3,7 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import { describe, expect, test } from 'claude-code/testing'
 
 import { pruneArgv, register, resolveToolImage } from '../hooks/register'
-import { resetRegistry } from '../hooks/registry'
+import { items, resetRegistry } from '../hooks/registry'
 import { Lru, MEMO_MAX, canonicalPath, SOURCE_CACHE_MAX, resetSourceCache } from '../hooks/source'
 import { intercept, io, pngB64 } from './fixtures'
 
@@ -263,15 +263,32 @@ describe('lazy conversion for subagent images', () => {
     expect(runs).toHaveLength(1)
   })
 
-  test('a main-loop jpeg is converted at once, as before', async ($, on) => {
-    const { runs } = intercept(on, anyFile)
+  test('a main-loop jpeg is converted at once, without Claude waiting for it', async ($, on) => {
+    const { runs, clock, hold } = intercept(on, anyFile)
     on('tool.call', async () => ({ result: JPEG as never }))
     await start($)
+    const release = hold('sips')
     await $.tool.call({ tool: 'Read', file_path: '/x.jpg', tool_use_id: 'toolu_main' } as never)
+    release()
+    await clock.settle()
     expect(runs).toHaveLength(2)
     expect(sips(runs)).toBe(1)
     await $.ui.render(PANE as never)
     expect(runs).toHaveLength(2)
+  })
+})
+
+describe('a main-loop image that does not convert', () => {
+  test('is not listed in the viewer, and its row says so', async ($, on) => {
+    const JPEG = { type: 'image', file: { base64: 'AAAA', type: 'image/jpeg' } }
+    const io = intercept(on, {})
+    io.failWhen(argv => argv.join(' ').includes('sips'))
+    on('tool.call', async () => ({ result: JPEG as never }))
+    await start($)
+    await $.tool.call({ tool: 'Read', file_path: '/x.jpg', tool_use_id: 'toolu_bad' } as never)
+    await io.clock.settle()
+    expect(JSON.stringify(await result($, 'toolu_bad', JPEG))).toContain('conversion failed')
+    expect(items()).toHaveLength(0)
   })
 })
 

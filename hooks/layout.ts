@@ -12,6 +12,8 @@ export function isImagePath(path: string): boolean {
   return IMAGE_EXT.test(path)
 }
 
+export const clamp = (n: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, n))
+
 /** Absolute image paths a markdown text embeds, in order, without repeats. */
 export function parseImageRefs(text: string, home: string): string[] {
   const out: string[] = []
@@ -32,33 +34,27 @@ export function parseImageRefs(text: string, home: string): string[] {
 
 /** Width and height from a PNG's IHDR chunk, or null when the bytes aren't a PNG. */
 export function pngSize(base64: string): Size | null {
-  let head: Uint8Array
+  // The 8 signature bytes and the zero that starts the IHDR's length.
+  if (!base64.startsWith('iVBORw0KGgoA')) return null
   try {
-    head = Uint8Array.from(atob(base64.slice(0, 32)), ch => ch.charCodeAt(0))
+    const head = Uint8Array.from(atob(base64.slice(0, 32)), ch => ch.charCodeAt(0))
+    const view = new DataView(head.buffer)
+    return { width: view.getUint32(16), height: view.getUint32(20) }
   } catch {
-    return null
+    return null // cut short, or not base64
   }
-  const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
-  if (head.length < 24 || signature.some((byte, i) => head[i] !== byte)) return null
-  const view = new DataView(head.buffer, head.byteOffset, head.byteLength)
-  return { width: view.getUint32(16), height: view.getUint32(20) }
 }
 
 /** The largest box of cells within the limits that keeps the picture's shape. */
 export function fitCells(size: Size | null, maxColumns: number, maxRows: number, minColumns = 1): Cells {
   const s = size && size.width > 0 && size.height > 0 ? size : FALLBACK
   const perRow = (s.width * CELL_ASPECT) / s.height
-  const colCap = Math.max(1, Math.min(MAX_CELLS, maxColumns))
-  const rowCap = Math.max(1, Math.min(MAX_CELLS, maxRows))
-  let rows = rowCap
-  let columns = Math.round(rows * perRow)
-  if (columns > colCap) {
-    columns = colCap
-    rows = Math.round(columns / perRow)
-  }
-  columns = Math.min(colCap, Math.max(minColumns, columns, 1))
-  rows = Math.min(rowCap, Math.max(1, rows))
-  return { columns, rows }
+  const colCap = clamp(maxColumns, 1, MAX_CELLS)
+  const rowCap = clamp(maxRows, 1, MAX_CELLS)
+  const isWide = Math.round(rowCap * perRow) > colCap
+  const columns = isWide ? colCap : Math.round(rowCap * perRow)
+  const rows = isWide ? Math.round(colCap / perRow) : rowCap
+  return { columns: Math.min(colCap, Math.max(minColumns, columns, 1)), rows: clamp(rows, 1, rowCap) }
 }
 
 export const ZOOM_LEVELS = [1, 2, 3, 4, 6, 8] as const
@@ -68,8 +64,6 @@ export type Crop = { x: number; y: number; width: number; height: number }
 /** What the viewer shows: a zoom level and the centre of the crop, in image pixels. */
 export type View = { level: number; cx: number; cy: number }
 export type ViewKey = 'in' | 'out' | 'fit' | 'toggle' | 'up' | 'down' | 'left' | 'right'
-
-const clamp = (n: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, n))
 
 /**
  * The image pixels shown at a zoom level in a box of cells: the box's shape at
@@ -101,25 +95,28 @@ export function maxZoom(size: Size, box: Cells): number {
   return max
 }
 
+/** How far each pan key moves the centre, as a share of the visible area. */
+const PAN = { left: [-0.5, 0], right: [0.5, 0], up: [0, -0.5], down: [0, 0.5] } as const
+
 /** The view after a key: zoom in or out a level, fit, toggle 2x at the centre, or pan half the visible area. */
 export function nextView(size: Size, box: Cells, view: View, key: ViewKey): View {
   const max = maxZoom(size, box)
-  const level = Math.max(...ZOOM_LEVELS.filter(l => l <= Math.min(view.level, max)))
-  const centred = (l: number): View => ({ level: l, cx: size.width / 2, cy: size.height / 2 })
+  const levels = ZOOM_LEVELS.filter(l => l <= max)
+  const level = levels.filter(l => l <= view.level).at(-1) ?? 1
+  const fit = { level: 1, cx: size.width / 2, cy: size.height / 2 }
   switch (key) {
     case 'fit':
-      return centred(1)
+      return fit
     case 'toggle':
-      return level > 1 ? centred(1) : max >= 2 ? centred(2) : view
+      return level > 1 ? fit : max >= 2 ? { ...fit, level: 2 } : view
     case 'in':
-      return { ...view, level: ZOOM_LEVELS.find(l => l > level && l <= max) ?? level }
+      return { ...view, level: levels.find(l => l > level) ?? level }
     case 'out':
-      return { ...view, level: [...ZOOM_LEVELS].reverse().find(l => l < level) ?? 1 }
+      return { ...view, level: levels.filter(l => l < level).at(-1) ?? 1 }
   }
-  if (level <= 1) return view
+  if (level === 1) return view
+  const [dx, dy] = PAN[key]
   const now = cropAt(size, box, level, view.cx, view.cy)
-  const dx = key === 'left' ? -1 : key === 'right' ? 1 : 0
-  const dy = key === 'up' ? -1 : key === 'down' ? 1 : 0
-  const moved = cropAt(size, box, level, now.x + now.width / 2 + (dx * now.width) / 2, now.y + now.height / 2 + (dy * now.height) / 2)
+  const moved = cropAt(size, box, level, now.x + now.width * (0.5 + dx), now.y + now.height * (0.5 + dy))
   return { level, cx: moved.x + moved.width / 2, cy: moved.y + moved.height / 2 }
 }

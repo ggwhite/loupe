@@ -35,6 +35,12 @@ export function io(files: Record<string, FakeFile>) {
         if (!f?.b64 || f.tooBig) throw new Error('too big or missing')
         return { base64: f.b64 }
       },
+      // An image written: noted among the runs, as the shell line that wrote it used to be.
+      write: async (path: string, data: string | { base64: string }) => {
+        if (typeof data === 'string') return
+        runs.push({ argv: ['fs.write', path], stdin: data.base64 })
+        if (exitCode !== 0) throw new Error('EIO')
+      },
     },
     process: {
       run: async (argv: readonly string[], init?: { stdin?: string }) => {
@@ -59,7 +65,7 @@ export function intercept(on: On, files: Record<string, FakeFile>, env: Record<s
   const runs: { argv: string[]; stdin?: string }[] = []
   const prunes: string[][] = []
   const writes: { path: string; text: string }[] = []
-  let gate: Promise<void> | null = null
+  let gate: { of: string; open: Promise<void> } | null = null
   const stats: { path: string; resolve: boolean }[] = []
   let exitCode = 0
   let reply: (argv: readonly string[]) => string | undefined = () => undefined
@@ -76,7 +82,13 @@ export function intercept(on: On, files: Record<string, FakeFile>, env: Record<s
   })
   on('fs.exists', async (_$, e) => ({ value: e.path in files }))
   on('fs.write', async (_$, e) => {
-    writes.push({ path: e.path, text: e.text })
+    if (e.base64 === undefined) writes.push({ path: e.path, text: e.text })
+    else {
+      // An image written: noted among the runs, as the shell line that wrote it used to be.
+      if (gate?.of === 'write') await gate.open
+      runs.push({ argv: ['fs.write', e.path], stdin: e.base64 })
+      if (exitCode !== 0) throw new Error('EIO')
+    }
     return { value: undefined }
   })
   on('fs.read', async (_$, e) => {
@@ -85,7 +97,7 @@ export function intercept(on: On, files: Record<string, FakeFile>, env: Record<s
     return { value: { base64: f.b64 } }
   })
   on('process.run', async (_$, e) => {
-    if (gate && e.argv.join(' ').includes('base64')) await gate
+    if (gate && e.argv.join(' ').includes(gate.of)) await gate.open
     if (e.argv[0] === '/usr/bin/find') prunes.push([...e.argv])
     else runs.push({ argv: [...e.argv], stdin: e.init?.stdin })
     return { value: { exitCode: failWhen(e.argv) ? 1 : exitCode, stdout: reply(e.argv) ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -99,12 +111,13 @@ export function intercept(on: On, files: Record<string, FakeFile>, env: Record<s
     failWhen: (fn: (argv: readonly string[]) => boolean) => {
       failWhen = fn
     },
-    /** Holds the base64 write process.run; the returned function releases it. */
-    hold: () => {
+    /** Holds the writes of images, or the runs that name `of`; the returned function releases them. */
+    hold: (of = 'write') => {
       let release = () => {}
-      gate = new Promise<void>(r => {
+      const open = new Promise<void>(r => {
         release = r
       })
+      gate = { of, open }
       return () => {
         gate = null
         release()
