@@ -131,7 +131,7 @@ build() {
 		((d > MAX_HOLD_MS || i + 1 == ${#frames[@]})) && d=$MAX_HOLD_MS
 		((d < 40)) && d=40
 		f="$scaled/$(printf '%05d' $((i + 1))).png"
-		# loupe-view clears the pane before it draws the next crop; a frame caught in between
+		# loupe-view clears the pane before it draws the next image; a frame caught in between
 		# is blank where it draws and is dropped, its time going to the frame before.
 		if ((${#keep[@]})) && magick "$f" -crop "$geom" +repage -format '%[fx:standard_deviation < 0.01 ? 1 : 0]' info: | grep -q 1; then
 			hold_ms[${#hold_ms[@]} - 1]=$((hold_ms[${#hold_ms[@]} - 1] + d))
@@ -268,7 +268,7 @@ clip_open() {
 	build open "$CROP_TOUR" "$CLIP_WIDTH" "$BLANK_TOUR"
 }
 
-# zoom (5-12 s): fit, then i to 2x, 3x and 4x, each a sips crop of the original; 0 back to fit.
+# zoom (5-12 s): fit, then i to 2x, 3x and 4x, each a part of the original; 0 back to fit.
 zoom() {
 	viewer 1
 	start_capture zoom

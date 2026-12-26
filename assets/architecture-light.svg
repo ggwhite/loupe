@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="380" viewBox="0 0 1100 380" role="img" aria-labelledby="title desc">
 <title id="title">How loupe opens an image</title>
-<desc id="desc">A thumbnail's view button opens the in-Claude pane as a preview. Inside herdr, /loupe or f (full) in that pane splits a herdr pane, zooms it over the window and runs bin/loupe-view, which draws with the kitty graphics protocol and crops with sips. Outside herdr, /loupe opens the in-Claude pane; when a herdr step fails, the split pane is closed.</desc>
+<desc id="desc">A thumbnail's view button opens the in-Claude pane as a preview. Inside herdr, /loupe or f (full) in that pane splits a herdr pane, zooms it over the window and runs bin/loupe-view, which draws with the kitty graphics protocol and zooms by naming a part of the image. Outside herdr, /loupe opens the in-Claude pane; when a herdr step fails, the split pane is closed.</desc>
 <style>.sans{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.b{font-weight:600}.cap{font-size:14px;letter-spacing:1.2px;font-weight:600}</style>
 <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,1 L9,5 L0,9 Z" fill="#59636E"/></marker>
 <marker id="aha" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,1 L9,5 L0,9 Z" fill="#B4690E"/></marker></defs>
@@ -20,8 +20,8 @@
 <text x="348" y="166" class="mono" font-size="13" fill="#59636E">herdr pane run loupe-view …</text>
 <rect x="740" y="70" width="320" height="110" rx="10" fill="#FFF4DE" stroke="#E7C27D" stroke-width="1.5"/>
 <text x="758" y="100" class="sans b" font-size="17" fill="#B4690E">bin/loupe-view</text>
-<text x="758" y="124" class="mono" font-size="13" fill="#59636E">kitty graphics, a=T,f=100,t=f</text>
-<text x="758" y="145" class="mono" font-size="13" fill="#59636E">zoom = sips crop</text>
+<text x="758" y="124" class="mono" font-size="13" fill="#59636E">kitty graphics, a=t,t=f + a=p</text>
+<text x="758" y="145" class="mono" font-size="13" fill="#59636E">zoom = part of image</text>
 <text x="758" y="166" class="mono" font-size="13" fill="#59636E">keys + SGR mouse</text>
 <rect x="740" y="240" width="320" height="110" rx="10" fill="#F6F8FA" stroke="#D0D7DE" stroke-width="1.5"/>
 <text x="758" y="270" class="sans b" font-size="17" fill="#1F2328">In-Claude pane</text>

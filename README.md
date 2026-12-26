@@ -50,7 +50,7 @@ Images Claude reads with `Read`, puts in a reply as `![](/path/shot.png)`, or ge
 
 ### Real-pixel zoom
 
-**1×, 2×, 3×, 4×, 6×, 8×.** Each level is a **`sips` crop of the original** drawn at full size, not an upscaled thumbnail, so 8-pixel labels become readable. `i` / `o` step, `0` fits the whole image; the **wheel** zooms about the pointer.
+**1×, 2×, 3×, 4×, 6×, 8×.** Each level is **part of the original image** drawn at full size, not an upscaled thumbnail, so 8-pixel labels become readable. `i` / `o` step, `0` fits the whole image; the **wheel** zooms about the pointer.
 
 </td>
 <td><img src="docs/gifs/zoom.webp" alt="The colour specimen sheet at fit; i zooms to 2×, 3× and 4× until the swatch names and hex codes are sharp; 0 fits the whole sheet again" /></td>
@@ -88,7 +88,7 @@ Converted files and crops live in `$TMPDIR/claude-loupe`; files older than a day
 
 <p align="center">
   <img src="docs/screenshots/zoom-3x.png" alt="The same sheet at 3×: the 8-pixel swatch labels are now sharp and readable" width="100%">
-  <br><sub>Fit, then <code>i</code> <code>i</code>: 3×, drawn from a <code>sips</code> crop of the original, not an upscaled thumbnail.</sub>
+  <br><sub>Fit, then <code>i</code> <code>i</code>: 3×, drawn from the pixels of the original, not an upscaled thumbnail.</sub>
 </p>
 
 </details>
@@ -103,9 +103,9 @@ Converted files and crops live in `$TMPDIR/claude-loupe`; files older than a day
 
 - **Claude Code** with mods (plugins with a hooks module) enabled.
 - **A terminal that draws kitty graphics**, such as [herdr](https://herdr.dev) or kitty.
-- **macOS**: conversion and cropping use the built-in `sips`.
+- **macOS**: conversion, and cropping in the preview pane, use the built-in `sips`.
 - `CLAUDE_CODE_FORCE_TERMINAL_IMAGES=1`, so Claude Code draws images even when it cannot detect support.
-- Optional: **herdr**, for the full-window viewer. Nothing else to install: `bin/loupe-view` is a bash script using `sips`, `base64` and `stty`.
+- Optional: **herdr**, for the full-window viewer. Nothing else to install: `bin/loupe-view` is a script for the `perl` that comes with macOS.
 
 ## Install
 
@@ -164,13 +164,13 @@ The title line shows where you are, e.g. `2 of 5 · 2× · settings-page.png`. T
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
-  <img src="assets/architecture-light.svg" alt="A thumbnail's view button opens the in-Claude preview pane. Inside herdr, /loupe or f in that pane splits a pane, zooms it and runs bin/loupe-view (kitty graphics, sips crops); outside herdr /loupe opens the in-Claude pane" width="100%">
+  <img src="assets/architecture-light.svg" alt="A thumbnail's view button opens the in-Claude preview pane. Inside herdr, /loupe or f in that pane splits a pane, zooms it and runs bin/loupe-view (kitty graphics); outside herdr /loupe opens the in-Claude pane" width="100%">
 </picture>
 
-- **herdr.** With `HERDR_ENV=1` and `HERDR_PANE_ID` set at session start, `/loupe` and `f` in the preview pane run `herdr pane split --pane $HERDR_PANE_ID --direction right --focus --cwd $HOME`, then `herdr pane zoom --pane <new> --on`, then `herdr pane run <new> "'<mod>/bin/loupe-view' <n> '<png>' ..."` with every image of the session. If the zoom or run fails, loupe closes the pane it split; `/loupe` then falls back to the in-Claude pane, and after `f` the preview pane is still there.
-- **loupe-view.** Alternate screen, hidden cursor, kitty graphics by file path (`a=T,f=100,t=f`), since herdr does not draw directly transmitted images. It asks for the cell size (`CSI 16 t`, 1:2 if no answer), redraws on resize, and restores the terminal on every way out, mouse reporting (`?1000`, `?1002`, `?1006`) included.
-- **Zoom by cropping.** From the image size and the cell box, loupe works out the visible pixels and cuts them out with `sips -c <h> <w> --cropOffset <y> <x>`. Each crop is made once and reused.
-- **PNG everywhere.** JPEG, GIF, WebP, HEIC, ... are converted once with `sips -s format png` and reused while the source is unchanged. Images subagents read are converted only when the viewer shows them.
+- **herdr.** With `HERDR_ENV=1` and `HERDR_PANE_ID` set at session start, `/loupe` and `f` in the preview pane run `herdr pane split --pane $HERDR_PANE_ID --direction right --focus --cwd $HOME`, then `herdr pane zoom --pane <new> --on`, then `herdr pane run <new>` on a small script that starts `bin/loupe-view <n> <png> ...` with every image of the session (herdr refuses longer lines in a new shell). If a step fails, loupe closes the pane it split; `/loupe` then falls back to the in-Claude pane, and after `f` the preview pane is still there.
+- **loupe-view.** Alternate screen, hidden cursor, kitty graphics by file path (`a=t,f=100,t=f`), since herdr does not draw directly transmitted images. It asks for the cell size (`CSI 16 t`, 1:2 if no answer), redraws on resize, and restores the terminal on every way out, mouse reporting (`?1000`, `?1002`, `?1006`) included.
+- **Zoom by part.** From the image size and the cell box, loupe works out the visible pixels. `loupe-view` sends the terminal each image once and then only names that part of it (`a=p` with `x`, `y`, `w`, `h`), so a zoom or a pan costs one short command. A Claude Code pane draws whole files only, so the preview pane cuts the part out with `sips -c <h> <w> --cropOffset <y> <x>`, once per part.
+- **PNG everywhere.** JPEG, GIF, WebP, HEIC, ... are converted once with `sips -s format png` and reused while the source is unchanged. A tool's result doesn't wait for the conversion. Images subagents read are converted only when the viewer shows them.
 - **Cache.** `$TMPDIR/claude-loupe` (or `/tmp/claude-loupe`); files older than a day are pruned at session start, and a running session's files are kept fresh every hour.
 
 <details>
@@ -181,7 +181,6 @@ The title line shows where you are, e.g. `2 of 5 · 2× · settings-page.png`. T
 - **Pane width.** A docked Claude Code pane is capped at 45% of the terminal's columns. The herdr viewer avoids the cap; elsewhere it applies.
 - **Full-screen viewer** needs herdr and a terminal that reads kitty images from a file path (`t=f`), so not a remote session whose files are elsewhere. It shows the images loupe had when it opened.
 - **No `=` / `-` keys** in the Claude Code pane: hotkeys are single letters or digits. Under 40 columns the buttons are left out and `i: in` / `o: out` join the key line.
-- **Very large files** beyond Claude Code's file read cap show at fit only.
 - **Zoom depth** stops at one image pixel per terminal cell, so small images may not zoom at all.
 
 </details>
@@ -193,6 +192,7 @@ claude plugin test ~/src/loupe        # run the tests
 claude plugin validate ~/src/loupe    # check the manifest and hooks module
 npx -y -p typescript tsc -p .         # type-check (from the repository root)
 bin/loupe-view --self-test            # check loupe-view's fit and crop math against hooks/layout.ts
+python3 tests/bench/bench.py          # time the viewer, herdr and Read; give it two directories to compare them
 ```
 
 The engine writes its type definitions into `.claude-plugin/types/` the first time it loads the mod. The banner and diagram are hand-written SVGs in `assets/`.
