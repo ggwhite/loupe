@@ -202,7 +202,13 @@ export async function openFullscreen($: EngineInterface, index: number): Promise
     }
     if (typeof pane !== 'string' || pane === '') return false
     const line = [shellQuote(`${root}/bin/loupe-view`), String(i + 1), ...paths.map(shellQuote)].join(' ')
-    if ((await run($, ['herdr', 'pane', 'zoom', '--pane', pane, '--on'])) && (await run($, ['herdr', 'pane', 'run', pane, line]))) return true
+    // herdr refuses a line over 1024 bytes while the new shell is still in canonical mode: the line goes in a script.
+    const script = `${await cacheDir($)}/view/open-${pane.replace(/[^A-Za-z0-9_-]/g, '_')}.sh`
+    const isScriptWritten = await $.fs.write(script, `exec ${line}\n`).then(
+      () => true,
+      () => false,
+    )
+    if (isScriptWritten && (await run($, ['herdr', 'pane', 'zoom', '--pane', pane, '--on'])) && (await run($, ['herdr', 'pane', 'run', pane, `sh ${shellQuote(script)}`]))) return true
     await run($, ['herdr', 'pane', 'close', pane])
     return false
   } catch {

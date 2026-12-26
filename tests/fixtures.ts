@@ -58,6 +58,7 @@ export const ENGINE_ROW = 'engine row'
 export function intercept(on: On, files: Record<string, FakeFile>, env: Record<string, string> | null = { HOME: '/Users/u', TMPDIR: '/tmp/t/' }) {
   const runs: { argv: string[]; stdin?: string }[] = []
   const prunes: string[][] = []
+  const writes: { path: string; text: string }[] = []
   let gate: Promise<void> | null = null
   const stats: { path: string; resolve: boolean }[] = []
   let exitCode = 0
@@ -74,6 +75,10 @@ export function intercept(on: On, files: Record<string, FakeFile>, env: Record<s
     return { value: { kind: 'file' as const, size: f.size ?? 100, mtimeMs: f.mtime ?? 1, isLink: false, ...(e.resolve ? { realPath: e.path } : {}) } }
   })
   on('fs.exists', async (_$, e) => ({ value: e.path in files }))
+  on('fs.write', async (_$, e) => {
+    writes.push({ path: e.path, text: e.text })
+    return { value: undefined }
+  })
   on('fs.read', async (_$, e) => {
     const f = files[e.path] ?? (e.path.startsWith(`${(env?.['TMPDIR'] ?? '/tmp').replace(/\/+$/, '')}/claude-loupe/`) ? { b64: pngB64(800, 600) } : undefined)
     if (!f?.b64 || f.tooBig) throw new Error('too big or missing')
@@ -108,6 +113,7 @@ export function intercept(on: On, files: Record<string, FakeFile>, env: Record<s
     clock,
     runs,
     prunes,
+    writes,
     stats,
     fail: (isFailing = true) => {
       exitCode = isFailing ? 1 : 0

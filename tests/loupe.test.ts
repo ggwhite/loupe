@@ -786,12 +786,13 @@ describe('viewer pane', () => {
       return { io, calls: () => io.runs.map(r => r.argv).filter(a => a[0] === 'herdr') }
     }
 
-    /** The command line handed to `herdr pane run w1:p9`, with the mod's root taken out. */
-    const ran = (calls: string[][]) => {
+    /** The command line in the script `herdr pane run w1:p9` runs, with the mod's root taken out. */
+    const ran = (calls: string[][], writes: { path: string; text: string }[]) => {
       const run = calls.find(a => a[2] === 'run')
       expect(run?.slice(0, 4)).toEqual(['herdr', 'pane', 'run', 'w1:p9'])
-      const line = run?.[4] ?? ''
-      const m = /^'(\/[^']*)\/bin\/loupe-view' (.*)$/.exec(line)
+      const script = /^sh '([^']+)'$/.exec(run?.[4] ?? '')?.[1]
+      const line = writes.find(w => w.path === script)?.text ?? ''
+      const m = /^exec '(\/[^']*)\/bin\/loupe-view' (.*)\n$/.exec(line)
       expect(m).not.toBeNull()
       return m?.[2] ?? ''
     }
@@ -828,18 +829,18 @@ describe('viewer pane', () => {
     })
 
     test('f in the pane splits, zooms the new pane and runs loupe-view on every image at 2', async ($, on) => {
-      const { calls } = herdr(on)
+      const { calls, io } = herdr(on)
       opened(on)
       const closed = closes(on)
       const all = await full($, calls)
       expect(all.slice(0, 2)).toEqual([SPLIT, ZOOM])
       expect(all).toHaveLength(3)
-      expect(ran(all)).toBe(`2 '/a.png' '/b.png' '/c.png'`)
+      expect(ran(all, io.writes)).toBe(`2 '/a.png' '/b.png' '/c.png'`)
       expect(closed).toEqual([])
     })
 
     test('paths with spaces and quotes reach loupe-view as one word each', async ($, on) => {
-      const { calls } = herdr(on, { map: { "/it's here/x y.png": { b64: pngB64(10, 10) } } })
+      const { calls, io } = herdr(on, { map: { "/it's here/x y.png": { b64: pngB64(10, 10) } } })
       opened(on)
       await start($)
       const ui = await $.ui.mount({
@@ -855,17 +856,41 @@ describe('viewer pane', () => {
       await ui.unmount()
       expect(calls()).toEqual([])
       await hotkey($, 'f')
-      expect(ran(calls())).toBe(`1 '/it'\\''s here/x y.png'`)
+      expect(ran(calls(), io.writes)).toBe(`1 '/it'\\''s here/x y.png'`)
+    })
+
+    test('many long paths still reach herdr as one short line, the paths in a script', async ($, on) => {
+      const dir = `/Users/u/Library/Application Support/screenshots/${'nested-folder/'.repeat(4)}`
+      const map: Record<string, { b64: string }> = {}
+      for (let i = 0; i < 45; i++) map[`${dir}shot ${i}.png`] = { b64: pngB64(10, 10) }
+      const { io, calls } = herdr(on, { map })
+      opened(on)
+      on('command.run', async () => ({}))
+      await start($)
+      const names = Object.keys(map)
+      for (let m = 0; m < names.length; m += 5) {
+        await message($, names.slice(m, m + 5).map(p => `![s](<${p}>)`).join(' '), `msg-${m}`)
+      }
+      await $.command.run({ command: 'loupe', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 100 } })
+      const run = calls().find(a => a[2] === 'run')
+      expect(run?.slice(0, 4)).toEqual(['herdr', 'pane', 'run', 'w1:p9'])
+      const line = run?.[4] ?? ''
+      expect(new TextEncoder().encode(line).length).toBeLessThan(1024)
+      const m = /^sh '([^']+)'$/.exec(line)
+      expect(m).not.toBeNull()
+      const script = io.writes.find(w => w.path === m?.[1])?.text ?? ''
+      for (const p of names) expect(script).toContain(` '${p}'`)
+      expect(script.startsWith('exec ')).toBe(true)
     })
 
     test('/loupe opens the full-screen viewer at the newest image', async ($, on) => {
-      const { calls } = herdr(on)
+      const { calls, io } = herdr(on)
       const ids = opened(on)
       on('command.run', async () => ({}))
       await start($)
       await three($)
       await $.command.run({ command: 'loupe', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 100 } })
-      expect(ran(calls()).startsWith('3 ')).toBe(true)
+      expect(ran(calls(), io.writes).startsWith('3 ')).toBe(true)
       expect(ids).not.toContain('loupe')
     })
 
@@ -916,7 +941,7 @@ describe('viewer pane', () => {
     })
 
     test('the in-Claude pane has f (⛶ full) opening the full-screen viewer at its image', async ($, on) => {
-      const { calls } = herdr(on)
+      const { calls, io } = herdr(on)
       opened(on)
       await start($)
       await three($)
@@ -928,18 +953,18 @@ describe('viewer pane', () => {
       await hotkey($, 'f')
       const after = calls().slice(before)
       expect(after[0]).toEqual(SPLIT)
-      expect(ran(after)).toBe(`3 '/a.png' '/b.png' '/c.png'`)
+      expect(ran(after, io.writes)).toBe(`3 '/a.png' '/b.png' '/c.png'`)
     })
 
     test('a pending subagent image is converted before loupe-view gets its png', async ($, on) => {
-      const { calls } = herdr(on, { map: new Proxy({}, { has: () => true, get: () => ({}) }) as never })
+      const { calls, io } = herdr(on, { map: new Proxy({}, { has: () => true, get: () => ({}) }) as never })
       opened(on)
       on('tool.call', async () => ({ result: { type: 'image', file: { base64: 'AAAA', type: 'image/jpeg' } } as never }))
       on('command.run', async () => ({}))
       await start($)
       await $.tool.call({ tool: 'Read', file_path: '/x.jpg', tool_use_id: 'toolu_sub', agentId: 'agent-1' } as never)
       await $.command.run({ command: 'loupe', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 100 } })
-      const words = ran(calls())
+      const words = ran(calls(), io.writes)
       expect(words).toMatch(/^1 '\/tmp\/t\/claude-loupe\/[^']+\.png'$/)
     })
   })
