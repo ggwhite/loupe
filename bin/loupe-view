@@ -224,7 +224,7 @@ sub png_size {
 	read $file, my $head, 24;
 	seek $file, -12, 2;
 	read $file, my $tail, 12;
-	return $head =~ /^\x89PNG\r\n\x1a\n/ && $tail =~ /IEND/ ? unpack 'x16 NN', $head : ();
+	return length $head == 24 && $head =~ /^\x89PNG\r\n\x1a\n/ && $tail =~ /IEND/ ? unpack 'x16 NN', $head : ();
 }
 
 # The png in the cache that sips makes from a file with those arguments, made once per state of the file.
@@ -305,9 +305,12 @@ sub hold {
 		($width, $height) = (min($W, int($w * $grow)), min($H, int($h * $grow)));
 		$left = clamp(int($x + ($w - $width) / 2), 0, $W - $width);
 		$top = clamp(int($y + ($h - $height) / 2), 0, $H - $height);
+		# sips takes an offset of 0 0 for none and cuts from the middle. For the corner it is given 0.4,
+		# which it makes -1: a blank column comes before the image.
+		my $offset = $left || $top ? $left : 0.4;
+		($left, $width) = (-1, $width + 1) if $offset != $left;
 		@held = ($left, $top, $width, $height, 1);
-		# sips takes an offset of 0 0 for none, and cuts from the middle.
-		$png = made('part', $png, '-c', $height, $width, '--cropOffset', $top, $left || 0.4);
+		$png = made('part', $png, '-c', $height, $width, '--cropOffset', $top, $offset);
 	} elsif ($W * $H > $MAX_PIXELS) {
 		$held[4] = sqrt($MAX_PIXELS / ($W * $H));
 		$png = made('small', $png, '-z', map { max(1, int($_ * $held[4])) } $H, $W);
@@ -439,13 +442,14 @@ draw();
 
 while (!$is_quit) {
 	wait_input(0.5) if $input eq '';
-	$is_changed = 1 if take_cell_size();
 	if ("@{[term_size()]}" ne "$term_rows $term_cols") {
 		$is_changed = 1;
 		clear_screen();
 	}
 	while ($input ne '' && !$is_quit) {
-		if ($input =~ s/^\e\[<(\d+);(\d+);(\d+)([Mm])//) {
+		if (take_cell_size()) {
+			$is_changed = 1;
+		} elsif ($input =~ s/^\e\[<(\d+);(\d+);(\d+)([Mm])//) {
 			on_mouse($1, $2, $3, $4 eq 'm');
 		} elsif ($input =~ /^\e(\[([<6][\d;]{0,20})?)?$/ && wait_input($input eq "\e" ? 0.05 : 1)) {
 			next;
